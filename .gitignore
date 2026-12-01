@@ -31,3 +31,6 @@ logs
 
 #store
 public/pages
+
+#playwright
+.playwright-mcp

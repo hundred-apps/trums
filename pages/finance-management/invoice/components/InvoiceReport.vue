@@ -28,7 +28,29 @@
       Hapus yang Dipilih
     </el-button>
   </div>
-  <div class="grid grid-cols-6 gap-4 my-3">
+  <div class="flex flex-wrap items-center gap-3 my-3">
+    <el-date-picker
+      v-model="ruleFormFilter.dateInvoice"
+      type="daterange"
+      unlink-panels
+      range-separator="To"
+      start-placeholder="Tanggal Invoice Mulai"
+      end-placeholder="Tanggal Invoice Akhir"
+      :shortcuts="shortcutDate"
+      size="default"
+      style="width: 220px; max-width: 100%; flex: 1 1 220px"
+    />
+    <el-date-picker
+      v-model="ruleFormFilter.dueDateInvoice"
+      type="daterange"
+      unlink-panels
+      range-separator="To"
+      start-placeholder="Tenggat Waktu Mulai"
+      end-placeholder="Tenggat Waktu Akhir"
+      :shortcuts="shortcutDate"
+      size="default"
+      style="width: 220px; max-width: 100%; flex: 1 1 220px"
+    />
     <el-button
       size="default"
       class="button-new-tag"
@@ -59,7 +81,10 @@
       closable
       type="info"
     >
-      {{ availableColumn.findLast((value) => value.dataKey == key)?.title }}
+      {{
+        availableColumn.findLast((value) => value.dataKey == key)?.title ??
+        filterLabel(key)
+      }}
     </el-tag>
   </div>
 
@@ -102,26 +127,11 @@
       status-icon
       :label-position="labelPositionFormFilter"
     >
-      <el-form-item label="Tanggal Invoice" prop="dateInvoice">
-        <el-date-picker
-          v-model="ruleFormFilter.dateInvoice"
-          type="daterange"
-          unlink-panels
-          range-separator="To"
-          start-placeholder="Start date"
-          end-placeholder="End date"
-          :shortcuts="shortcutDate"
-        />
-      </el-form-item>
-      <el-form-item label="Tenggat Waktu" prop="dueDateInvoice">
-        <el-date-picker
-          v-model="ruleFormFilter.dueDateInvoice"
-          type="daterange"
-          unlink-panels
-          range-separator="To"
-          start-placeholder="Start date"
-          end-placeholder="End date"
-          :shortcuts="shortcutDate"
+      <el-form-item label="INQ.Numbers" prop="inq_numbers">
+        <el-input
+          v-model="ruleFormFilter.inq_numbers"
+          placeholder="Cari INQ.Numbers"
+          clearable
         />
       </el-form-item>
       <el-form-item label="Customer" prop="customer_id">
@@ -274,6 +284,7 @@ const props = withDefaults(defineProps<Props>(), {
 interface formFilter {
   dateInvoice: string;
   dueDateInvoice: string;
+  inq_numbers: string;
   customer_id: string[];
   customer_name: string[];
   amount_start: number;
@@ -334,6 +345,7 @@ const ruleFormRefFilter = ref<FormInstance>();
 const ruleFormFilter = reactive<formFilter>({
   dateInvoice: "",
   dueDateInvoice: "",
+  inq_numbers: "",
   customer_id: [],
   customer_name: [],
   amount_start: 0,
@@ -414,6 +426,8 @@ const handleClose = (tag: string, type: string) => {
       request_search.value.column[index][tag] = [];
     }
   } else {
+    if (tag === "invoice_date") ruleFormFilter.dateInvoice = "";
+    if (tag === "due_date") ruleFormFilter.dueDateInvoice = "";
     request_search.value.filter[tag] = null;
   }
 };
@@ -429,6 +443,16 @@ const filterIsEmpty = (val: unknown) => {
   if (Array.isArray(val)) return val.length === 0;
   if (typeof val === "object") return Object.keys(val).length === 0;
   return false;
+};
+
+const filterLabel = (key: string) => {
+  const map: Record<string, string> = {
+    invoice_date: "Tanggal Invoice",
+    due_date: "Tenggat Waktu",
+    total_amount: "Total Invoice",
+    inq_numbers: "INQ.Numbers",
+  };
+  return map[key] ?? key;
 };
 
 const excludeFilterView = ref<string[]>(["type", "reference", "reference_id"]);
@@ -1067,6 +1091,12 @@ watchDebounced(
   { debounce: 500, deep: true, immediate: true }
 );
 
+watchDebounced(
+  () => [ruleFormFilter.dateInvoice, ruleFormFilter.dueDateInvoice],
+  () => syncDateFilter(),
+  { debounce: 500, deep: true }
+);
+
 const handleSelectionChange = (selection: Invoice[]) => {
   selectedInvoices.value = selection;
 };
@@ -1118,44 +1148,82 @@ const remoteSearchCustomer = (query: string) => {
   }
 };
 
+const hasDateRange = (value: unknown): value is [Date, Date] =>
+  Array.isArray(value) && value.length === 2 && !!value[0] && !!value[1];
+
+const syncDateFilter = () => {
+  const nextFilter = { ...(request_search.value.filter || {}) };
+
+  if (hasDateRange(ruleFormFilter.dateInvoice)) {
+    nextFilter.invoice_date = {
+      min: new Date(ruleFormFilter.dateInvoice[0]).getTime() / 1000,
+      max: new Date(ruleFormFilter.dateInvoice[1]).getTime() / 1000,
+    };
+  } else {
+    delete nextFilter.invoice_date;
+  }
+
+  if (hasDateRange(ruleFormFilter.dueDateInvoice)) {
+    nextFilter.due_date = {
+      min: new Date(ruleFormFilter.dueDateInvoice[0]).getTime() / 1000,
+      max: new Date(ruleFormFilter.dueDateInvoice[1]).getTime() / 1000,
+    };
+  } else {
+    delete nextFilter.due_date;
+  }
+
+  request_search.value.filter = Object.keys(nextFilter).length
+    ? nextFilter
+    : undefined;
+};
+
 const onFilter = () => {
   loading.value = true;
   try {
     console.log("rule form", ruleFormFilter.dateInvoice);
 
-    if (ruleFormFilter.dateInvoice != "") {
-      request_search.value.filter = {
-        ...request_search.value.filter,
-        invoice_date: {
-          min: new Date(ruleFormFilter.dateInvoice[0]).getTime() / 1000,
-          max: new Date(ruleFormFilter.dateInvoice[1]).getTime() / 1000,
-        },
-      };
+    const nextFilter = { ...(request_search.value.filter || {}) };
 
-      // request_statistic.value.start_date =
-    }
-    if (ruleFormFilter.dueDateInvoice != "") {
-      request_search.value.filter = {
-        ...request_search.value.filter,
-        due_date: {
-          min: new Date(ruleFormFilter.dueDateInvoice[0]).getTime() / 1000,
-          max: new Date(ruleFormFilter.dueDateInvoice[1]).getTime() / 1000,
-        },
+    if (hasDateRange(ruleFormFilter.dateInvoice)) {
+      nextFilter.invoice_date = {
+        min: new Date(ruleFormFilter.dateInvoice[0]).getTime() / 1000,
+        max: new Date(ruleFormFilter.dateInvoice[1]).getTime() / 1000,
       };
+    } else {
+      delete nextFilter.invoice_date;
     }
-    if (ruleFormFilter.dueDateInvoice != "") {
-      request_search.value.filter = {
-        ...request_search.value.filter,
-        total_amount: {
-          min: ruleFormFilter.amount_start,
-          max: ruleFormFilter.amount_end,
-        },
+
+    if (hasDateRange(ruleFormFilter.dueDateInvoice)) {
+      nextFilter.due_date = {
+        min: new Date(ruleFormFilter.dueDateInvoice[0]).getTime() / 1000,
+        max: new Date(ruleFormFilter.dueDateInvoice[1]).getTime() / 1000,
       };
+    } else {
+      delete nextFilter.due_date;
     }
+
+    if (ruleFormFilter.amount_start > 0 || ruleFormFilter.amount_end > 0) {
+      nextFilter.total_amount = {
+        min: ruleFormFilter.amount_start,
+        max: ruleFormFilter.amount_end,
+      };
+    } else {
+      delete nextFilter.total_amount;
+    }
+
+    if (ruleFormFilter.inq_numbers.trim() !== "") {
+      nextFilter.inq_numbers = ruleFormFilter.inq_numbers.trim();
+    } else {
+      delete nextFilter.inq_numbers;
+    }
+
+    request_search.value.filter = Object.keys(nextFilter).length
+      ? nextFilter
+      : undefined;
 
     request_search.value.column = [
       {
-        type: ["out"],
+        ...props.paramsColumn,
         status: ruleFormFilter.status,
         payment_method: ruleFormFilter.payment_method,
         customer_id: ruleFormFilter.customer_id,

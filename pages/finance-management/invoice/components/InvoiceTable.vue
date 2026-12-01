@@ -138,6 +138,25 @@
     >
       Muat Ulang
     </el-button>
+    <el-date-picker
+      v-model="exportDateRange"
+      type="daterange"
+      unlink-panels
+      range-separator="s/d"
+      start-placeholder="Tanggal Invoice Mulai"
+      end-placeholder="Tanggal Invoice Akhir"
+      :shortcuts="shortcutDate"
+      size="default"
+      style="width: 280px; max-width: 100%"
+    />
+    <el-button
+      size="default"
+      :icon="Download"
+      :loading="exportLoading"
+      @click="exportToExcel"
+    >
+      Export Excel
+    </el-button>
     <el-button
       v-if="hasSelected"
       type="danger"
@@ -147,7 +166,29 @@
       Hapus yang Dipilih
     </el-button>
   </div>
-  <div class="grid grid-cols-6 gap-4 my-3">
+  <div class="flex flex-wrap items-center gap-3 my-3">
+    <el-date-picker
+      v-model="ruleFormFilter.dateInvoice"
+      type="daterange"
+      unlink-panels
+      range-separator="To"
+      start-placeholder="Tanggal Invoice Mulai"
+      end-placeholder="Tanggal Invoice Akhir"
+      :shortcuts="shortcutDate"
+      size="default"
+      style="width: 220px; max-width: 100%; flex: 1 1 220px"
+    />
+    <el-date-picker
+      v-model="ruleFormFilter.dueDateInvoice"
+      type="daterange"
+      unlink-panels
+      range-separator="To"
+      start-placeholder="Tenggat Waktu Mulai"
+      end-placeholder="Tenggat Waktu Akhir"
+      :shortcuts="shortcutDate"
+      size="default"
+      style="width: 220px; max-width: 100%; flex: 1 1 220px"
+    />
     <el-button
       size="default"
       class="button-new-tag"
@@ -178,7 +219,10 @@
       closable
       type="info"
     >
-      {{ availableColumn.findLast((value) => value.dataKey == key)?.title }}
+      {{
+        availableColumn.findLast((value) => value.dataKey == key)?.title ??
+        filterLabel(key)
+      }}
     </el-tag>
   </div>
 
@@ -220,26 +264,11 @@
       status-icon
       :label-position="labelPositionFormFilter"
     >
-      <el-form-item label="Tanggal Invoice" prop="dateInvoice">
-        <el-date-picker
-          v-model="ruleFormFilter.dateInvoice"
-          type="daterange"
-          unlink-panels
-          range-separator="To"
-          start-placeholder="Start date"
-          end-placeholder="End date"
-          :shortcuts="shortcutDate"
-        />
-      </el-form-item>
-      <el-form-item label="Tenggat Waktu" prop="dueDateInvoice">
-        <el-date-picker
-          v-model="ruleFormFilter.dueDateInvoice"
-          type="daterange"
-          unlink-panels
-          range-separator="To"
-          start-placeholder="Start date"
-          end-placeholder="End date"
-          :shortcuts="shortcutDate"
+      <el-form-item label="INQ.Numbers" prop="inq_numbers">
+        <el-input
+          v-model="ruleFormFilter.inq_numbers"
+          placeholder="Cari INQ.Numbers"
+          clearable
         />
       </el-form-item>
       <el-form-item label="Customer" prop="customer_id">
@@ -336,6 +365,7 @@ import {
   CircleCloseFilled,
   ArrowDown,
   Warning,
+  Download,
 } from "@element-plus/icons-vue";
 import {
   ElCheckbox,
@@ -365,6 +395,7 @@ import type { Contact } from "~/types/contact";
 import { canAccess } from "#imports";
 import customTable from "~/components/trums/table/customTable.vue";
 import type { Canvassing } from "~/types/scm/canvasing";
+import ExcelJS from "exceljs";
 
 interface Props {
   paramsColumn?: Record<string, any>;
@@ -388,6 +419,7 @@ const props = withDefaults(defineProps<Props>(), {
 interface formFilter {
   dateInvoice: string;
   dueDateInvoice: string;
+  inq_numbers: string;
   customer_id: string[];
   customer_name: string[];
   amount_start: number;
@@ -437,6 +469,8 @@ const paymentMethods = [
 const visibleFilter = ref(false);
 const loadingFilter = ref<boolean>(false);
 const loading = ref<boolean>(false);
+const exportDateRange = ref<[Date, Date] | "">("");
+const exportLoading = ref<boolean>(false);
 
 const popoverRef = ref();
 
@@ -448,6 +482,7 @@ const ruleFormRefFilter = ref<FormInstance>();
 const ruleFormFilter = reactive<formFilter>({
   dateInvoice: "",
   dueDateInvoice: "",
+  inq_numbers: "",
   customer_id: [],
   customer_name: [],
   amount_start: 0,
@@ -546,6 +581,8 @@ const handleClose = (tag: string, type: string) => {
       request_search.value.column[index][tag] = [];
     }
   } else {
+    if (tag === "invoice_date") ruleFormFilter.dateInvoice = "";
+    if (tag === "due_date") ruleFormFilter.dueDateInvoice = "";
     request_search.value.filter[tag] = null;
   }
 };
@@ -561,6 +598,16 @@ const filterIsEmpty = (val: unknown) => {
   if (Array.isArray(val)) return val.length === 0;
   if (typeof val === "object") return Object.keys(val).length === 0;
   return false;
+};
+
+const filterLabel = (key: string) => {
+  const map: Record<string, string> = {
+    invoice_date: "Tanggal Invoice",
+    due_date: "Tenggat Waktu",
+    total_amount: "Total Invoice",
+    inq_numbers: "INQ.Numbers",
+  };
+  return map[key] ?? key;
 };
 
 const excludeFilterView = ref<string[]>(["type", "reference", "reference_id"]);
@@ -1079,6 +1126,12 @@ watchDebounced(
   { debounce: 500, deep: true, immediate: true }
 );
 
+watchDebounced(
+  () => [ruleFormFilter.dateInvoice, ruleFormFilter.dueDateInvoice],
+  () => syncDateFilter(),
+  { debounce: 500, deep: true }
+);
+
 const handleSelectionChange = (selection: Invoice[]) => {
   selectedInvoices.value = selection;
 };
@@ -1130,44 +1183,392 @@ const remoteSearchCustomer = (query: string) => {
   }
 };
 
+const hasDateRange = (value: unknown): value is [Date, Date] =>
+  Array.isArray(value) && value.length === 2 && !!value[0] && !!value[1];
+
+const syncDateFilter = () => {
+  const nextFilter = { ...(request_search.value.filter || {}) };
+
+  if (hasDateRange(ruleFormFilter.dateInvoice)) {
+    nextFilter.invoice_date = {
+      min: new Date(ruleFormFilter.dateInvoice[0]).getTime() / 1000,
+      max: new Date(ruleFormFilter.dateInvoice[1]).getTime() / 1000,
+    };
+  } else {
+    delete nextFilter.invoice_date;
+  }
+
+  if (hasDateRange(ruleFormFilter.dueDateInvoice)) {
+    nextFilter.due_date = {
+      min: new Date(ruleFormFilter.dueDateInvoice[0]).getTime() / 1000,
+      max: new Date(ruleFormFilter.dueDateInvoice[1]).getTime() / 1000,
+    };
+  } else {
+    delete nextFilter.due_date;
+  }
+
+  request_search.value.filter = Object.keys(nextFilter).length
+    ? nextFilter
+    : undefined;
+};
+
+const formatExportFileDate = (date: Date) => {
+  const year = date.getFullYear();
+  const month = `${date.getMonth() + 1}`.padStart(2, "0");
+  const day = `${date.getDate()}`.padStart(2, "0");
+  return `${year}-${month}-${day}`;
+};
+
+const getExportDateRange = () => {
+  if (!hasDateRange(exportDateRange.value)) return null;
+  const [rawStart, rawEnd] = exportDateRange.value as [Date, Date];
+  const start = new Date(rawStart);
+  const end = new Date(rawEnd);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return null;
+  start.setHours(0, 0, 0, 0);
+  end.setHours(23, 59, 59, 999);
+  return [start, end] as [Date, Date];
+};
+
+const buildExportPayload = () => {
+  const range = getExportDateRange();
+  if (!range) throw new Error("Rentang tanggal export tidak valid");
+
+  const [start, end] = range;
+  const nextFilter = { ...(request_search.value.filter || {}) };
+  nextFilter.invoice_date = {
+    min: Math.floor(start.getTime() / 1000),
+    max: Math.floor(end.getTime() / 1000),
+  };
+
+  return {
+    ...request_search.value,
+    filter: nextFilter,
+    column: JSON.parse(JSON.stringify(request_search.value.column || [])),
+    sort: request_search.value.sort
+      ? { ...request_search.value.sort }
+      : request_search.value.sort,
+    limit: "100",
+    offset: "1",
+    flag: "list",
+  } as RequestSearch;
+};
+
+const fetchExportInvoices = async () => {
+  const rows: Invoice[] = [];
+  let offset = 1;
+  let totalData = Infinity;
+  const exportDate = Date.now();
+
+  while (true) {
+    const payload = buildExportPayload();
+    payload.offset = `${offset}`;
+
+    const response = await useFetchApi<ResponsePagination<Invoice[]>>(
+      `/search`,
+      `export-invoice-${exportDate}-${offset}`,
+      "post",
+      payload
+    );
+
+    if (response.status.value !== "success") {
+      throw new Error("Gagal mengambil data invoice untuk export");
+    }
+
+    const pageData = response.data.value?.data ?? [];
+    const pageLimit = Number(response.data.value?.limit || payload.limit || 100);
+    const pageTotal = Number(response.data.value?.total_data ?? 0);
+    const currentPage = Number(response.data.value?.current_page || offset);
+
+    rows.push(...pageData);
+    totalData = Number.isFinite(pageTotal) ? pageTotal : rows.length;
+
+    if (pageData.length === 0) break;
+    if (currentPage * pageLimit >= totalData) break;
+    if (offset > 500) break;
+    offset += 1;
+  }
+
+  return rows;
+};
+
+const exportToExcel = async () => {
+  if (exportLoading.value) return;
+
+  if (!hasDateRange(exportDateRange.value)) {
+    ElMessage.warning("Pilih tanggal invoice awal dan akhir terlebih dahulu");
+    return;
+  }
+
+  exportLoading.value = true;
+  try {
+    const rows = await fetchExportInvoices();
+
+    if (rows.length === 0) {
+      ElMessage.warning("Tidak ada data invoice pada rentang tanggal tersebut");
+      return;
+    }
+
+    const range = getExportDateRange();
+    if (!range) {
+      ElMessage.warning("Rentang tanggal export tidak valid");
+      return;
+    }
+    const [startDate, endDate] = range;
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet("Daftar Invoice", {
+      views: [{ state: "frozen", ySplit: 4 }],
+    });
+
+    const headers = [
+      "No",
+      "No Invoice",
+      "Customer/Vendor",
+      "No PO",
+      "INQ Numbers",
+      "Tanggal Invoice",
+      "Jatuh Tempo",
+      "Total Invoice",
+      "Status",
+      "Metode Pembayaran",
+      "Tanggal Diterima",
+    ];
+
+    worksheet.mergeCells(1, 1, 1, headers.length);
+    const titleCell = worksheet.getCell("A1");
+    titleCell.value = "DAFTAR INVOICE";
+    titleCell.font = { bold: true, size: 16, color: { argb: "FFFFFFFF" } };
+    titleCell.alignment = { horizontal: "center", vertical: "middle" };
+    titleCell.fill = {
+      type: "pattern",
+      pattern: "solid",
+      fgColor: { argb: "FF1F4E78" },
+    };
+    worksheet.getRow(1).height = 28;
+
+    worksheet.mergeCells(2, 1, 2, headers.length);
+    const periodCell = worksheet.getCell("A2");
+    periodCell.value = `Periode: ${formatLocalDate(Math.floor(startDate.getTime() / 1000))} s/d ${formatLocalDate(Math.floor(endDate.getTime() / 1000))}`;
+    periodCell.font = { bold: true, size: 11, color: { argb: "FF1F4E78" } };
+    periodCell.alignment = { horizontal: "center", vertical: "middle" };
+    periodCell.fill = {
+      type: "pattern",
+      pattern: "solid",
+      fgColor: { argb: "FFD6DCE4" },
+    };
+
+    worksheet.mergeCells(3, 1, 3, headers.length);
+    const infoCell = worksheet.getCell("A3");
+    infoCell.value = `Total Data: ${rows.length} | Diekspor: ${formatLocalDate(Math.floor(Date.now() / 1000))}`;
+    infoCell.font = { italic: true, size: 10, color: { argb: "FF555555" } };
+    infoCell.alignment = { horizontal: "left", vertical: "middle" };
+
+    const headerRow = worksheet.addRow(headers);
+    headerRow.height = 22;
+    headerRow.eachCell((cell) => {
+      cell.font = { bold: true, color: { argb: "FFFFFFFF" }, size: 11 };
+      cell.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
+      cell.fill = {
+        type: "pattern",
+        pattern: "solid",
+        fgColor: { argb: "FF4472C4" },
+      };
+      cell.border = {
+        top: { style: "thin", color: { argb: "FF2F5597" } },
+        left: { style: "thin", color: { argb: "FF2F5597" } },
+        bottom: { style: "thin", color: { argb: "FF2F5597" } },
+        right: { style: "thin", color: { argb: "FF2F5597" } },
+      };
+    });
+
+    const statusFill = (status: string) => {
+      const s = (status || "").toLowerCase();
+      if (s === "paid") return "FFC6EFCE";
+      if (s === "unpaid") return "FFFFEB9C";
+      if (s === "received") return "FFBDD7EE";
+      if (s === "draft") return "FFEDEDED";
+      return "FFFFFFFF";
+    };
+    const statusFont = (status: string) => {
+      const s = (status || "").toLowerCase();
+      if (s === "paid") return "FF006100";
+      if (s === "unpaid") return "FF9C6500";
+      if (s === "received") return "FF1F4E78";
+      if (s === "draft") return "FF444444";
+      return "FF000000";
+    };
+
+    rows.forEach((row, index) => {
+      const inqNumbers = getInvoiceInqNumbers(row);
+      const dataRow = worksheet.addRow([
+        index + 1,
+        row.unique_code || "-",
+        props.view === "invoice" ? row.customer_name || "-" : row.vendor?.name || "-",
+        row.data_reference?.sourcing_document || "-",
+        inqNumbers.length > 0 ? inqNumbers.join("; ") : "-",
+        row.invoice_date ? formatLocalDate(row.invoice_date) : "-",
+        row.due_date ? formatLocalDate(row.due_date) : "-",
+        Number(row.paid_amount || 0),
+        (row.status || "-").toUpperCase(),
+        (row.payment_method || "-").toUpperCase(),
+        row.received_date ? formatLocalDate(row.received_date) : "-",
+      ]);
+
+      const zebra = index % 2 === 1 ? "FFF2F7FB" : "FFFFFFFF";
+      dataRow.height = 18;
+      dataRow.eachCell((cell, colNumber) => {
+        cell.border = {
+          top: { style: "thin", color: { argb: "FFD9D9D9" } },
+          left: { style: "thin", color: { argb: "FFD9D9D9" } },
+          bottom: { style: "thin", color: { argb: "FFD9D9D9" } },
+          right: { style: "thin", color: { argb: "FFD9D9D9" } },
+        };
+        cell.fill = {
+          type: "pattern",
+          pattern: "solid",
+          fgColor: { argb: zebra },
+        };
+        cell.alignment = {
+          vertical: "middle",
+          horizontal: colNumber === 8 ? "right" : colNumber === 1 ? "center" : "left",
+          wrapText: colNumber === 3 || colNumber === 5,
+        };
+
+        if (colNumber === 8) {
+          cell.numFmt = "#,##0";
+        }
+
+        if (colNumber === 9) {
+          cell.fill = {
+            type: "pattern",
+            pattern: "solid",
+            fgColor: { argb: statusFill(String(row.status || "")) },
+          };
+          cell.font = { bold: true, color: { argb: statusFont(String(row.status || "")) } };
+          cell.alignment = { horizontal: "center", vertical: "middle" };
+        }
+      });
+    });
+
+    const totalRow = worksheet.addRow([
+      "",
+      "TOTAL",
+      "",
+      "",
+      "",
+      "",
+      "",
+      rows.reduce((sum, item) => sum + Number(item.paid_amount || 0), 0),
+      "",
+      "",
+      "",
+    ]);
+    totalRow.height = 20;
+    totalRow.eachCell((cell, colNumber) => {
+      cell.font = { bold: true, color: { argb: "FF1F4E78" } };
+      cell.fill = {
+        type: "pattern",
+        pattern: "solid",
+        fgColor: { argb: "FFD9E2F3" },
+      };
+      cell.border = {
+        top: { style: "medium", color: { argb: "FF4472C4" } },
+        left: { style: "thin", color: { argb: "FF4472C4" } },
+        bottom: { style: "medium", color: { argb: "FF4472C4" } },
+        right: { style: "thin", color: { argb: "FF4472C4" } },
+      };
+      cell.alignment = {
+        vertical: "middle",
+        horizontal: colNumber === 8 ? "right" : "left",
+      };
+      if (colNumber === 8) cell.numFmt = "#,##0";
+    });
+
+    worksheet.columns = [
+      { width: 6 },
+      { width: 22 },
+      { width: 30 },
+      { width: 18 },
+      { width: 24 },
+      { width: 16 },
+      { width: 16 },
+      { width: 18 },
+      { width: 14 },
+      { width: 18 },
+      { width: 16 },
+    ];
+
+    worksheet.autoFilter = {
+      from: { row: 4, column: 1 },
+      to: { row: 4, column: headers.length },
+    };
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    const blob = new Blob([buffer], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `Daftar-Invoice_${formatExportFileDate(startDate)}_sd_${formatExportFileDate(endDate)}.xlsx`;
+    link.click();
+    URL.revokeObjectURL(url);
+
+    ElMessage.success(`Berhasil export ${rows.length} data invoice`);
+  } catch (error: any) {
+    ElMessage.error(error?.message || "Gagal export data invoice");
+  } finally {
+    exportLoading.value = false;
+  }
+};
+
 const onFilter = () => {
   loading.value = true;
   try {
     console.log("rule form", ruleFormFilter.dateInvoice);
 
-    if (ruleFormFilter.dateInvoice != "") {
-      request_search.value.filter = {
-        ...request_search.value.filter,
-        invoice_date: {
-          min: new Date(ruleFormFilter.dateInvoice[0]).getTime() / 1000,
-          max: new Date(ruleFormFilter.dateInvoice[1]).getTime() / 1000,
-        },
-      };
+    const nextFilter = { ...(request_search.value.filter || {}) };
 
-      // request_statistic.value.start_date =
-    }
-    if (ruleFormFilter.dueDateInvoice != "") {
-      request_search.value.filter = {
-        ...request_search.value.filter,
-        due_date: {
-          min: new Date(ruleFormFilter.dueDateInvoice[0]).getTime() / 1000,
-          max: new Date(ruleFormFilter.dueDateInvoice[1]).getTime() / 1000,
-        },
+    if (hasDateRange(ruleFormFilter.dateInvoice)) {
+      nextFilter.invoice_date = {
+        min: new Date(ruleFormFilter.dateInvoice[0]).getTime() / 1000,
+        max: new Date(ruleFormFilter.dateInvoice[1]).getTime() / 1000,
       };
+    } else {
+      delete nextFilter.invoice_date;
     }
-    if (ruleFormFilter.dueDateInvoice != "") {
-      request_search.value.filter = {
-        ...request_search.value.filter,
-        total_amount: {
-          min: ruleFormFilter.amount_start,
-          max: ruleFormFilter.amount_end,
-        },
+
+    if (hasDateRange(ruleFormFilter.dueDateInvoice)) {
+      nextFilter.due_date = {
+        min: new Date(ruleFormFilter.dueDateInvoice[0]).getTime() / 1000,
+        max: new Date(ruleFormFilter.dueDateInvoice[1]).getTime() / 1000,
       };
+    } else {
+      delete nextFilter.due_date;
     }
+
+    if (ruleFormFilter.amount_start > 0 || ruleFormFilter.amount_end > 0) {
+      nextFilter.total_amount = {
+        min: ruleFormFilter.amount_start,
+        max: ruleFormFilter.amount_end,
+      };
+    } else {
+      delete nextFilter.total_amount;
+    }
+
+    if (ruleFormFilter.inq_numbers.trim() !== "") {
+      nextFilter.inq_numbers = ruleFormFilter.inq_numbers.trim();
+    } else {
+      delete nextFilter.inq_numbers;
+    }
+
+    request_search.value.filter = Object.keys(nextFilter).length
+      ? nextFilter
+      : undefined;
 
     request_search.value.column = [
       {
-        type: ["out"],
+        ...props.paramsColumn,
         status: ruleFormFilter.status,
         payment_method: ruleFormFilter.payment_method,
         customer_id: ruleFormFilter.customer_id,

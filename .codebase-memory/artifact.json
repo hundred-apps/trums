@@ -1,11 +1,11 @@
 {
     "schema_version": 2,
-    "commit": "70f1a58b080704817af24b3b880ed17db16fa8e3",
-    "indexed_at": "2026-11-24T06:58:55Z",
+    "commit": "203f11c063a48ea7e629e2161a99226b4e711d33",
+    "indexed_at": "2026-12-01T12:01:52Z",
     "project": "Users-developermini-Downloads-web-trums-dev",
     "nodes": 3866,
-    "edges": 8735,
+    "edges": 8728,
     "original_size": 13565952,
-    "compressed_size": 1892151,
+    "compressed_size": 1887747,
     "compression_level": 3
 }
